@@ -8,7 +8,7 @@ OpenCode V2 的会话 Token 用量插件，在 Desktop 会话右侧栏和 TUI �
 - **对话数 / 每轮平均**：统计当前会话的用户提问次数和平均每轮消耗。
 - **费用**：会话存在费用数据时显示。
 - **对话记录**：按用户提问聚合助手与压缩阶段的 Token 消耗，显示最近 10 次记录（最新在上）和提问预览，并随当前回合实时更新。
-- **Desktop 右侧栏面板**：作为内置标签页「Token 用量」显示在会话右侧栏，不打开独立窗口。
+- **Desktop 右侧栏面板**：打开会话时自动在右侧栏显示「Token 用量」标签页，无需手动打开；关闭该标签页后不会再次弹出（每个会话本次运行首次显示一次），仍可从右侧栏「+」重新打开。
 - **TUI 侧栏**：通过 TUI 的 `sidebar.content` 插槽显示，与 Desktop 面板使用一致的统计与中文格式化规则。
 - **中文界面**：侧栏标签为简体中文，预览会清理 Markdown 标记并按显示宽度截断。
 - 所有数据来自本地 OpenCode 会话与消息记录，不会调用模型、不消耗 Token；刷新期间保留上一次数据，避免界面闪烁。
@@ -33,7 +33,7 @@ Token 用量
 
 ## 安装
 
-需要 OpenCode V2（已在 `v2.6.7` 验证；Desktop 插件接口 `contract = "1.22"`），插件版本 `1.1.0`。
+需要 OpenCode V2（已在 `v2.6.7` 验证；Desktop 插件接口 `contract = "1.22"`），插件版本 `1.1.1`。
 
 ```bash
 ./install.sh
@@ -55,7 +55,7 @@ cp plugin.toml init.ts tui.tsx ~/.config/opencode/plugins/session-tokens/
 ### Desktop
 
 1. 首次加载或更新本地插件文件后，OpenCode Desktop 会弹出信任窗口，确认来源为本地 `session-tokens` 后点击「启用」。
-2. 在会话右侧栏点击「+」，选择「Token 用量」即可打开面板；面板随会话布局保存。
+2. 打开会话时，「Token 用量」会自动显示在右侧栏；关闭标签页后不会自动再次弹出，可随时点击右侧栏「+」重新选择「Token 用量」。
 3. 修改插件文件后需重新确认信任或重载窗口。
 
 ### TUI
@@ -65,7 +65,7 @@ OpenCode TUI 会自动发现 `~/.config/opencode/plugins/` 下的本地插件并
 ## 限制
 
 - 仅支持 OpenCode V2；Desktop 依赖 `contract = "1.22"` 的 GUI 插件接口（`AddPanel`），Web 不支持；接口随 OpenCode 版本变化时可能需要适配。
-- Desktop 面板需要在会话右侧栏中手动打开一次，不会为每个新会话自动弹出。
+- Desktop 面板自动显示后，关闭标签页不会被强制重新打开；如需再次查看可从右侧栏「+」重新打开。
 - 对话记录默认加载最近 10 次提问所需的历史消息，超长会话不会加载全部历史（Desktop 面板对最近记录与对话数统计设有分页上限）。
 - TUI 端依赖 `@opencode/plugin/tui` 与 SolidJS 运行时。
 

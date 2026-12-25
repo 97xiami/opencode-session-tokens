@@ -193,7 +193,16 @@ function errorBanner(key: string, message: string): UiNode {
 export default plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server")
   const Sessions = ctx.GetService("Sessions")
+  const Layout = ctx.GetService("Layout")
   const snapshots = new Map<string, Snapshot>()
+  const autoOpened = new Set<string>()
+
+  const showPanel = (sessionId: string | undefined) => {
+    if (!sessionId || autoOpened.has(sessionId)) return
+    autoOpened.add(sessionId)
+    if (Layout.PanelState(PANEL_ID, sessionId) === "visible") return
+    Layout.OpenPanel(PANEL_ID, { sessionId, transition: "none" })
+  }
 
   ctx.AddPanel({
     id: PANEL_ID,
@@ -491,5 +500,11 @@ export default plugin.defineWindow((ctx) => {
         )
       })
     },
+  })
+
+  const routed = Sessions.Routed()
+  if (routed) showPanel(routed.id)
+  Sessions.RoutedChanged.Connect((session) => {
+    if (session) showPanel(session.id)
   })
 })
