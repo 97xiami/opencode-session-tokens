@@ -1,0 +1,7 @@
+id = "session-tokens"
+name = "会话 Token 用量"
+version = "1.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "在 Desktop 右侧栏和 TUI 侧栏显示当前会话的 Token 用量与最近 10 条对话记录"
+license = "MIT"
