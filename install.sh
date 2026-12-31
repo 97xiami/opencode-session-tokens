@@ -6,11 +6,11 @@ config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
 target_dir="$config_home/opencode/plugins/session-tokens"
 
 mkdir -p "$target_dir"
-for file in plugin.toml init.ts tui.tsx; do
-  cp "$script_dir/$file" "$target_dir/$file"
+for file in plugin.toml init.ts; do
+  rm -f "$target_dir/$file"
 done
+cp "$script_dir/tui.tsx" "$target_dir/tui.tsx"
 
 echo "已安装到 $target_dir"
-echo "包含：plugin.toml、init.ts（Desktop 右侧栏面板）、tui.tsx（TUI 侧栏）"
+echo "仅包含：tui.tsx（TUI 底部信息行）"
 echo "OpenCode TUI 会自动发现并热重载插件。"
-echo "Desktop 首次加载或更新文件后需在信任弹窗中点击「启用」，打开会话时会自动在右侧栏显示「Token 用量」。"

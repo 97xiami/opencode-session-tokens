@@ -1,62 +1,51 @@
 # opencode-session-tokens
 
-OpenCode V2 的会话 Token 用量插件，在 Desktop 会话右侧栏和 TUI 侧栏显示当前会话的累计 Token 用量与最近 10 次对话记录。
+OpenCode V2 的 TUI 会话 Token 用量插件，在底部信息行显示当前会话的关键 Token 统计。
 
 ## 功能
 
-- **累计 / 输入 / 输出 / 推理 / 缓存**：基于会话持久化的 `tokens` 字段，会话压缩后累计值不会回退；`缓存` 显示缓存命中率。
-- **对话数 / 每轮平均**：统计当前会话的用户提问次数和平均每轮消耗。
-- **费用**：会话存在费用数据时显示。
-- **对话记录**：按用户提问聚合助手与压缩阶段的 Token 消耗，显示最近 10 次记录（最新在上）和提问预览，并随当前回合实时更新。
-- **Desktop 右侧栏面板**：打开会话时自动在右侧栏显示「Token 用量」标签页，无需手动打开；关闭该标签页后不会再次弹出（每个会话本次运行首次显示一次），仍可从右侧栏「+」重新打开。
-- **TUI 侧栏**：通过 TUI 的 `sidebar.content` 插槽显示，与 Desktop 面板使用一致的统计与中文格式化规则。
-- **中文界面**：侧栏标签为简体中文，预览会清理 Markdown 标记并按显示宽度截断。
+- **累计**：当前会话累计 Token 用量，压缩后不会回退。
+- **轮数**：显示为 `轮数 用户数+助手数`，例如 `轮数 4+123`。
+- **TPS**：流式输出时根据已生成内容实时估算每秒 Token 数，非流式时显示 `0.0 t/s`。
+- **底部信息行**：通过 TUI 的 `session.composer.top` 插槽在输入框上方单独显示一行，标签与数值分色，流式输出时 TPS 高亮；上下文与缓存由 TUI 自带区域展示，插件不再重复。
 - 所有数据来自本地 OpenCode 会话与消息记录，不会调用模型、不消耗 Token；刷新期间保留上一次数据，避免界面闪烁。
 
 ## 示例
 
 ```text
-Token 用量
-累计                             40.93M
-输入                              3.45M
-输出                            292.5K
-推理                            279.9K
-缓存                              91.5%
-对话数                               15
-每轮平均                          2.73M
-
-对话记录
-#15 为什么需要下载apk…         385.6K
-#14 能不能优化构建速度…        619.5K
-#13 不要因为会话压缩重…        18.78M
+累计 40.93M · 轮数 15+186 · TPS 86.4 t/s
 ```
 
 ## 安装
 
-需要 OpenCode V2（已在 `v2.6.7` 验证；Desktop 插件接口 `contract = "1.22"`），插件版本 `1.1.1`。
+需要 OpenCode V2（已在 `v2.7.0` 验证）。
 
 ```bash
 ./install.sh
 ```
 
-脚本会把以下文件安装到 `~/.config/opencode/plugins/session-tokens/`：
+脚本会把 `tui.tsx` 安装到 `~/.config/opencode/plugins/session-tokens/`，并清理旧版 Desktop 面板遗留的 `init.ts` 和 `plugin.toml`。
 
-- `plugin.toml`：插件清单，同时供 Desktop 与 TUI 发现插件
-- `init.ts`：Desktop 右侧栏「Token 用量」面板
-- `tui.tsx`：TUI 侧栏 Token 用量
+在 `~/.config/opencode/cli.json` 中隐藏右侧栏：
+
+```json
+{
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "session": {
+    "sidebar": "hide"
+  }
+}
+```
+
+如果 `cli.json` 已有其他配置，只需合并 `session.sidebar` 设置。
 
 也可以手动复制：
 
 ```bash
 mkdir -p ~/.config/opencode/plugins/session-tokens
-cp plugin.toml init.ts tui.tsx ~/.config/opencode/plugins/session-tokens/
+cp tui.tsx ~/.config/opencode/plugins/session-tokens/
+rm -f ~/.config/opencode/plugins/session-tokens/init.ts ~/.config/opencode/plugins/session-tokens/plugin.toml
 ```
-
-### Desktop
-
-1. 首次加载或更新本地插件文件后，OpenCode Desktop 会弹出信任窗口，确认来源为本地 `session-tokens` 后点击「启用」。
-2. 打开会话时，「Token 用量」会自动显示在右侧栏；关闭标签页后不会自动再次弹出，可随时点击右侧栏「+」重新选择「Token 用量」。
-3. 修改插件文件后需重新确认信任或重载窗口。
 
 ### TUI
 
@@ -64,16 +53,14 @@ OpenCode TUI 会自动发现 `~/.config/opencode/plugins/` 下的本地插件并
 
 ## 限制
 
-- 仅支持 OpenCode V2；Desktop 依赖 `contract = "1.22"` 的 GUI 插件接口（`AddPanel`），Web 不支持；接口随 OpenCode 版本变化时可能需要适配。
-- Desktop 面板自动显示后，关闭标签页不会被强制重新打开；如需再次查看可从右侧栏「+」重新打开。
-- 对话记录默认加载最近 10 次提问所需的历史消息，超长会话不会加载全部历史（Desktop 面板对最近记录与对话数统计设有分页上限）。
+- 仅支持 OpenCode V2；仅提供 TUI 底部信息行，不包含 Desktop 面板。
+- 轮数需要分页读取当前会话的完整消息列表。
 - TUI 端依赖 `@opencode/plugin/tui` 与 SolidJS 运行时。
 
 ## 开发与验证
 
 - `tui.tsx`：TUI 实现，修改后由 TUI 自动热重载。
-- `init.ts`：Desktop 面板实现，修改后运行 `./install.sh` 并在 Desktop 重新启用；可在会话右侧栏核对渲染结果与 `journalctl --user` 中的插件日志。
-- 提交前至少分别验证 TUI 侧栏与 Desktop 右侧栏面板能正常显示当前会话数据，并确认刷新期间旧数据不会清空。
+- 提交前至少验证 TUI 底部信息行能完整显示累计、轮数和 TPS，并确认刷新期间旧数据不会清空。
 
 ## 许可证
 

@@ -12,41 +12,40 @@ type TokenInfo = {
   }
 }
 
-type TurnMessage = {
-  id?: string
-  type: string
+type ContentPart = {
+  type?: string
   text?: string
+  state?: {
+    input?: unknown
+  }
+}
+
+type SessionMessage = {
+  id?: string
+  type?: string
+  tokens?: TokenInfo
+  content?: ContentPart[]
+  time?: {
+    created?: number
+    firstToken?: number
+    streamed?: number
+    completed?: number
+  }
+}
+
+type SessionSnapshot = {
   tokens?: TokenInfo
 }
 
-type Turn = {
-  preview: string
-  total: number
-}
-
-type MessageHistory = {
-  list(sessionID: string): unknown[]
-  more?: (sessionID: string) => boolean
-  loading?: (sessionID: string) => boolean
-  loadMore?: (sessionID: string) => Promise<unknown>
-}
-
-const RECENT_TURNS = 10
-const MAX_PAGES = 40
-const PREVIEW_WIDTH = 18
+const PAGE_SIZE = 200
+const TPS_INTERVAL = 250
 
 function formatCount(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "0"
-  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`
+  if (value >= 1_000_000_000) return `${Number((value / 1_000_000_000).toFixed(2))}B`
+  if (value >= 1_000_000) return `${Number((value / 1_000_000).toFixed(2))}M`
+  if (value >= 1_000) return `${Number((value / 1_000).toFixed(1))}K`
   return Math.round(value).toLocaleString("en-US")
-}
-
-function formatCost(value: number): string {
-  if (value >= 1) return `$${value.toFixed(2)}`
-  if (value >= 0.01) return `$${value.toFixed(3)}`
-  return `$${value.toFixed(4)}`
 }
 
 function totalTokens(tokens: TokenInfo | undefined): number {
@@ -60,237 +59,168 @@ function totalTokens(tokens: TokenInfo | undefined): number {
   )
 }
 
-function cacheHitRate(tokens: TokenInfo | undefined): string {
-  if (!tokens) return "0%"
-  const read = tokens.cache?.read ?? 0
-  const write = tokens.cache?.write ?? 0
-  const totalInput = tokens.input + read + write
-  if (totalInput <= 0) return "0%"
-  return `${((read / totalInput) * 100).toFixed(1)}%`
-}
-
-function charWidth(ch: string): number {
-  const cp = ch.codePointAt(0) ?? 0
-  if (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    (cp >= 0x2e80 && cp <= 0xa4cf) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe30 && cp <= 0xfe4f) ||
-    (cp >= 0xff00 && cp <= 0xff60) ||
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f300 && cp <= 0x1faff) ||
-    (cp >= 0x20000 && cp <= 0x3fffd)
-  )
-    return 2
-  return 1
-}
-
-function cleanPrompt(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, (block) => block.replace(/```[^\n]*\n?/g, ""))
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|>\s+)/gm, "")
-    .replace(/\s+/g, " ")
-    .trim()
-}
-
-function clipText(text: string, maxWidth: number): string {
-  const clean = cleanPrompt(text)
-  if (!clean) return "（空）"
-  let width = 0
-  let result = ""
-  for (const ch of clean) {
-    const w = charWidth(ch)
-    if (width + w > maxWidth) return `${result}…`
-    result += ch
-    width += w
+function estimateTextTokens(text: string): number {
+  let ascii = 0
+  let other = 0
+  for (const ch of text) {
+    if ((ch.codePointAt(0) ?? 0) < 128) ascii++
+    else other++
   }
-  return result
+  return ascii / 4 + other
 }
 
-function computeTurns(messages: readonly TurnMessage[]): Turn[] {
-  const turns: Turn[] = []
-  let current: Turn | undefined
-  for (const message of messages) {
-    if (message.type === "user") {
-      current = { preview: message.text ?? "", total: 0 }
-      turns.push(current)
+function outputTokens(message: SessionMessage): number {
+  if (message.tokens) return (message.tokens.output ?? 0) + (message.tokens.reasoning ?? 0)
+  let estimated = 0
+  for (const part of message.content ?? []) {
+    if (part.type === "text" || part.type === "reasoning") {
+      if (typeof part.text === "string") estimated += estimateTextTokens(part.text)
       continue
     }
-    if (!current) continue
-    if (message.type === "assistant" || message.type === "compaction") {
-      current.total += totalTokens(message.tokens)
+    if (part.type !== "tool") continue
+    const input = part.state?.input
+    if (typeof input === "string") {
+      estimated += estimateTextTokens(input)
+    } else if (input && typeof input === "object") {
+      try {
+        estimated += estimateTextTokens(JSON.stringify(input))
+      } catch {}
     }
   }
-  return turns
+  return estimated
 }
 
-function countUsers(messages: readonly TurnMessage[]): number {
-  let users = 0
-  for (const message of messages) if (message.type === "user") users++
-  return users
+function formatTps(value: number | undefined): string {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return "0.0 t/s"
+  return `${value.toFixed(1)} t/s`
 }
 
-function Row(props: { context: Context; label: string; value: string; accent?: boolean }) {
+async function countMessages(
+  ctx: Context,
+  sessionID: string,
+  type: "user" | "assistant",
+  current: () => boolean
+): Promise<number | undefined> {
+  let count = 0
+  let cursor: string | undefined
+  const seen = new Set<string>()
+  while (true) {
+    if (!current()) return undefined
+    const response = await ctx.client.message.list({
+      sessionID,
+      limit: PAGE_SIZE,
+      type,
+      ...(cursor ? { cursor } : { order: "desc" as const }),
+    })
+    if (!current()) return undefined
+    const data = response.data ?? []
+    count += data.length
+    const next = response.cursor?.next ?? undefined
+    if (!next || next === cursor || seen.has(next)) return count
+    seen.add(next)
+    cursor = next
+  }
+}
+
+function TokenFooter(props: { context: Context; sessionID: string }) {
   const ctx = props.context
-  return (
-    <box flexDirection="row" justifyContent="space-between" width="100%">
-      <text fg={ctx.theme.text.muted}>{props.label}</text>
-      <text bold={props.accent} fg={props.accent ? ctx.theme.hue.accent[400] : ctx.theme.text.base}>
-        {props.value}
-      </text>
-    </box>
-  )
-}
-
-function TokenUsage(props: { context: Context; sessionID: string }) {
-  const ctx = props.context
-  const message = ctx.data.session.message as MessageHistory
-  const session = () => ctx.data.session.get(props.sessionID)
+  const session = () => ctx.data.session.get(props.sessionID) as unknown as SessionSnapshot | undefined
   const tokens = () => session()?.tokens
-  const cost = () => session()?.cost ?? 0
-  const messages = () => (message.list(props.sessionID) ?? []) as TurnMessage[]
-  const turns = createMemo(() => computeTurns(messages()))
+  const messages = () => (ctx.data.session.message.list(props.sessionID) ?? []) as SessionMessage[]
+  const latestKey = createMemo(() => {
+    const list = messages()
+    const last = list[list.length - 1]
+    if (!last) return ""
+    return `${list.length}:${last.id ?? ""}:${last.type ?? ""}`
+  })
 
   const [userCount, setUserCount] = createSignal<number | null>(null)
+  const [assistantCount, setAssistantCount] = createSignal<number | null>(null)
   const [countFailed, setCountFailed] = createSignal(false)
-  const latestUserID = createMemo(() => {
+  const [now, setNow] = createSignal(Date.now())
+  const latestAssistant = createMemo(() => {
     const list = messages()
     for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].type === "user") return list[i].id ?? ""
+      if (list[i].type === "assistant") return list[i]
     }
-    return ""
+    return undefined
   })
-
-  const recentTurns = createMemo(() => {
-    const recent = turns().slice(-RECENT_TURNS)
-    const total = userCount() ?? turns().length
-    const base = Math.max(0, total - recent.length)
-    return recent.map((turn, offset) => ({ ...turn, index: base + offset + 1 })).reverse()
+  const streaming = createMemo(() => {
+    const message = latestAssistant()
+    return !!message && message.time?.completed === undefined
   })
-  const averageTurn = createMemo(() => {
-    const count = userCount()
-    if (!count || count <= 0) return undefined
-    return totalTokens(tokens()) / count
+  createEffect(() => {
+    if (!streaming()) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), TPS_INTERVAL)
+    onCleanup(() => clearInterval(timer))
   })
-  const countText = () => (countFailed() ? "?" : userCount() === null ? "…" : String(userCount()))
-  const averageText = () =>
-    countFailed() ? "?" : userCount() === null ? "…" : formatCount(averageTurn() ?? 0)
+  const tps = createMemo(() => {
+    if (!streaming()) return 0
+    const message = latestAssistant()
+    if (!message) return 0
+    const time = message.time ?? {}
+    const start = time.firstToken ?? time.created
+    if (!start) return 0
+    const end = Math.max(time.streamed ?? 0, now())
+    if (end <= start) return 0
+    const tokens = outputTokens(message)
+    if (tokens <= 0) return 0
+    return tokens / ((end - start) / 1000)
+  })
 
   let countRequest = 0
   let countedSession = ""
-  let countedLatest = ""
+  let countedKey = ""
   createEffect(() => {
     const sessionID = props.sessionID
-    const latest = latestUserID()
-    if (sessionID === countedSession && latest === countedLatest) return
+    const key = latestKey()
+    if (sessionID === countedSession && key === countedKey) return
     countedSession = sessionID
-    countedLatest = latest
+    countedKey = key
     const request = ++countRequest
     setUserCount(null)
+    setAssistantCount(null)
     setCountFailed(false)
-    if (!latest) return
-    void (async () => {
-      let total = 0
-      let cursor: string | undefined
-      do {
-        const response = await ctx.client.message.list({
-          sessionID,
-          limit: 200,
-          type: "user",
-          ...(cursor ? { cursor } : { order: "desc" as const }),
-        })
-        if (request !== countRequest) return
-        total += response.data.length
-        cursor = response.cursor.next ?? undefined
-      } while (cursor)
-      if (request === countRequest) setUserCount(total)
-    })().catch(() => {
-      if (request === countRequest) setCountFailed(true)
-    })
-  })
-
-  let activeSession = ""
-  let attempts = 0
-  let pumping = false
-  let disposed = false
-  let pumpTimer: ReturnType<typeof setTimeout> | undefined
-  onCleanup(() => {
-    disposed = true
-    countRequest++
-    if (pumpTimer !== undefined) clearTimeout(pumpTimer)
-  })
-
-  function schedulePump(delay: number) {
-    if (disposed) return
-    if (pumpTimer !== undefined) clearTimeout(pumpTimer)
-    pumpTimer = setTimeout(() => {
-      pumpTimer = undefined
-      pump()
-    }, delay)
-  }
-
-  function pump() {
-    if (disposed || pumping) return
-    const sessionID = props.sessionID
-    if (countUsers(messages()) >= RECENT_TURNS) return
-    if (!(message.more?.(sessionID) ?? false) || attempts >= MAX_PAGES) return
-    if (message.loading?.(sessionID) ?? false) {
-      schedulePump(150)
-      return
-    }
-    const loadMore = message.loadMore
-    if (!loadMore) return
-    pumping = true
-    attempts++
-    void Promise.resolve(loadMore(sessionID))
-      .catch(() => {})
-      .finally(() => {
-        pumping = false
-        if (!disposed) schedulePump(100)
+    if (!key) return
+    const current = () => request === countRequest
+    void Promise.all([
+      countMessages(ctx, sessionID, "user", current),
+      countMessages(ctx, sessionID, "assistant", current),
+    ])
+      .then(([users, assistants]) => {
+        if (!current() || users === undefined || assistants === undefined) return
+        setUserCount(users)
+        setAssistantCount(assistants)
       })
-  }
-
-  createEffect(() => {
-    const sessionID = props.sessionID
-    if (sessionID !== activeSession) {
-      activeSession = sessionID
-      attempts = 0
-    }
-    messages()
-    message.more?.(sessionID)
-    message.loading?.(sessionID)
-    if (!pumping) schedulePump(50)
+      .catch(() => {
+        if (current()) setCountFailed(true)
+      })
+  })
+  onCleanup(() => {
+    countRequest++
   })
 
+  const countText = (value: number | null) =>
+    countFailed() ? "?" : value === null ? "…" : String(value)
+  const roundsText = () => {
+    if (countFailed()) return "?"
+    return `${countText(userCount())}+${countText(assistantCount())}`
+  }
   return (
-    <box flexDirection="column" width="100%" marginTop={1}>
-      <text bold fg={ctx.theme.text.base}>Token 用量</text>
-      <Row context={ctx} label="累计" value={formatCount(totalTokens(tokens()))} accent />
-      <Row context={ctx} label="输入" value={formatCount(tokens()?.input ?? 0)} />
-      <Row context={ctx} label="输出" value={formatCount(tokens()?.output ?? 0)} />
-      <Row context={ctx} label="推理" value={formatCount(tokens()?.reasoning ?? 0)} />
-      <Row context={ctx} label="缓存" value={cacheHitRate(tokens())} />
-      <Row context={ctx} label="对话数" value={countText()} />
-      <Row context={ctx} label="每轮平均" value={averageText()} />
-      {cost() > 0 && <Row context={ctx} label="费用" value={formatCost(cost())} />}
-
-      <box flexDirection="column" width="100%" marginTop={1}>
-        <text bold fg={ctx.theme.text.base}>对话记录</text>
-        {recentTurns().length === 0 ? (
-          <text fg={ctx.theme.text.muted}>暂无记录</text>
-        ) : (
-          recentTurns().map((turn, position) => (
-            <Row
-              context={ctx}
-              label={`#${turn.index} ${clipText(turn.preview, PREVIEW_WIDTH)}`}
-              value={formatCount(turn.total)}
-              accent={position === 0}
-            />
-          ))
-        )}
-      </box>
+    <box width="100%" paddingLeft={2} paddingRight={2} flexShrink={0}>
+      <text>
+        <span style={{ fg: ctx.theme.text.muted }}>累计 </span>
+        <span style={{ fg: ctx.theme.text.base }}>{formatCount(totalTokens(tokens()))}</span>
+        <span style={{ fg: ctx.theme.text.muted }}> · 轮数 </span>
+        <span style={{ fg: ctx.theme.text.base }}>{roundsText()}</span>
+        <span style={{ fg: ctx.theme.text.muted }}> · TPS </span>
+        <span
+          style={{ fg: tps() > 0 ? ctx.theme.hue.accent[400] : ctx.theme.text.muted }}
+        >
+          {formatTps(tps())}
+        </span>
+      </text>
     </box>
   )
 }
@@ -299,8 +229,9 @@ export default Plugin.define({
   id: "session-tokens",
   setup(context) {
     return context.ui.slot({
-      append: "sidebar.content",
-      render: (input) => <TokenUsage context={context} sessionID={input.sessionID} />,
+      append: "session.composer.top",
+      render: (input) =>
+        input.sessionID ? <TokenFooter context={context} sessionID={input.sessionID} /> : null,
     })
   },
 })
